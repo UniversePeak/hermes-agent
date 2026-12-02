@@ -3,6 +3,7 @@
 Real SDK server, real MCPServerTask and registry handlers. The server waits for a
 second request before completing the first, with a bounded escape so the serial
 control still returns two successful, correctly associated results.
+Session overlays retain the calling profile's parallel policy (#163018).
 """
 
 from __future__ import annotations
@@ -125,10 +126,37 @@ def _pair(handler, *, per_call=None):
 
 
 
-def test_opted_in_streamable_http_calls_overlap_on_server(connected):
+@contextmanager
+def _session_overlay(enabled, name="parallel-turn"):
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.registration import register_connected_into_current_scope
+    from tools.registry import session_tool_scope
+
+    if not enabled:
+        yield
+        return
+    token = set_secret_scope({}, profile_home=str(get_hermes_home()))
+    try:
+        with session_tool_scope(name):
+            register_connected_into_current_scope(_load_mcp_config())
+            yield
+    finally:
+        reset_secret_scope(token)
+
+
+@pytest.mark.parametrize("bound_session, discovery_session", [
+    (False, False), (True, False), (True, True),
+], ids=["profile", "session", "session-discovery"])
+def test_opted_in_streamable_http_calls_overlap_on_server(connected, bound_session, discovery_session):
+    from tools.mcp.discovery import is_mcp_tool_parallel_safe
+
     http, connect = connected
-    server, handler = connect()
-    assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
+    with _session_overlay(discovery_session, "parallel-discovery"):
+        server, handler = connect()
+    with _session_overlay(bound_session):
+        assert is_mcp_tool_parallel_safe("mcp__parallel_probe__probe")
+        assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
     assert sorted(http.received) == ["a", "b"]
     assert http.peak == 2, "successful calls to one opted-in HTTP server were serialized"
     assert not server._inflight_tasks
@@ -187,10 +215,12 @@ def test_legacy_sse_remains_serial(connected):
 
 
 @pytest.mark.parametrize("owner_parallel", [True, False])
-def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, monkeypatch, owner_parallel):
+@pytest.mark.parametrize("bound_session", [False, True], ids=["profile", "session"])
+def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, monkeypatch, owner_parallel, bound_session):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tools.mcp import client as core
     from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.discovery import is_mcp_tool_parallel_safe
 
     http, connect = connected
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", True)
@@ -212,11 +242,15 @@ def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, mo
         adopted, handler = connect(opt_in=not owner_parallel)
         assert adopted is owner
         assert _resolve_server_key("parallel-probe") == owner_key
-        assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
+        with _session_overlay(bound_session):
+            assert is_mcp_tool_parallel_safe("mcp__parallel_probe__probe") is not owner_parallel
+            assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
         assert http.peak == (1 if owner_parallel else 2)
     with profile("owner"):
         http.peak = 0
-        assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
+        with _session_overlay(bound_session):
+            assert is_mcp_tool_parallel_safe("mcp__parallel_probe__probe") is owner_parallel
+            assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
         assert http.peak == (2 if owner_parallel else 1)
     assert len(core._servers) == 1
 

@@ -19,7 +19,7 @@ from tools.mcp import lifecycle as _lifecycle
 from tools.mcp import loop as _loop
 from tools.mcp import registration as _registration
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
-from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
+from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _parallel_policy_key, _resolve_server_key, _server_key
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -391,7 +391,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
         # key: the opt-in is the calling profile's policy, so B's parallel-safe `x` never makes A's
         # same-named serial `x` (own connection or adopted) run two calls at once.
         for srv_name, srv_cfg in servers.items():
-            own_key = _server_key(srv_name, current_scope, current=False)
+            own_key = _parallel_policy_key(srv_name)
             if _parse_boolish(srv_cfg.get("supports_parallel_tool_calls", False), default=False):
                 _core._parallel_safe_servers.add(own_key)
             else:
@@ -842,7 +842,7 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return False
     with _core._lock:
         server_name = _core._mcp_tool_server_names.get(tool_name)
-        return bool(server_name and _server_key(server_name) in _core._parallel_safe_servers)
+        return bool(server_name and _parallel_policy_key(server_name) in _core._parallel_safe_servers)
 
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:

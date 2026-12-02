@@ -1,7 +1,7 @@
 """Connection-ledger keys for tools.mcp.client under a profile multiplexer.
 
-Every ledger in ``tools.mcp.client`` (``_servers``, connecting/error/cooldown maps, circuit
-breaker, lazy configs, trust metadata) is keyed by a *connection key*: the bare server name
+Connection ledgers in ``tools.mcp.client`` (``_servers``, connecting/error/cooldown maps, circuit
+breaker, lazy configs, trust metadata) are keyed by a *connection key*: the bare server name
 outside a multiplexer (single-profile processes are unchanged, byte for byte), and
 ``(owner_scope, name)`` under one. Two profiles that both configure ``github`` with their own
 token are two connections; keying by name alone let the first profile's connection shadow the
@@ -20,6 +20,7 @@ import contextvars
 from typing import Optional, Tuple, Union
 
 from tools.mcp.common import _core
+from tools.registry import session_tool_scope
 
 ServerKey = str | tuple[str, str]
 
@@ -30,6 +31,12 @@ def _server_key(name: str, scope: Optional[str] = None, *, current: bool = True)
     if scope is None and current:
         scope = _core._mcp_registry_scope()
     return name if scope is None else (scope, name)
+
+
+def _parallel_policy_key(name: str) -> ServerKey:
+    """The calling profile owns parallel admission, including in a session tool overlay."""
+    with session_tool_scope(None):
+        return _server_key(name)
 
 
 def _key_name(key: ServerKey) -> str:
